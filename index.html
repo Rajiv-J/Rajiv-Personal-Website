@@ -314,6 +314,35 @@
             #projects-grid.has-focus .card3d:not(.is-focused) { scale: 1; }
         }
 
+        /* Lens on project-page photos, from Aceternity's "lens": hovering a photo shows a 170px circle
+           magnified 1.5x around the pointer, with a faint white ring at its edge. One shared layer (#img-lens) is placed over whichever photo is hovered;
+           it grows from 0.58 of its size and fades in over .3s. Set up by setupImageLens(). */
+        @property --lens-r {
+            syntax: '<length>';
+            inherits: false;
+            initial-value: 0px;
+        }
+        #img-lens {
+            position: fixed;
+            left: 0;
+            top: 0;
+            z-index: 30;                 /* under the nav bar (z-40) */
+            pointer-events: none;
+            background-repeat: no-repeat;
+            opacity: 0;
+            --lens-r: 49px;
+            -webkit-mask-image: radial-gradient(circle var(--lens-r) at var(--lx, 50%) var(--ly, 50%), #000 97%, transparent 100%);
+            mask-image: radial-gradient(circle var(--lens-r) at var(--lx, 50%) var(--ly, 50%), #000 97%, transparent 100%);
+            transition: opacity .3s ease-out, --lens-r .3s ease-out;
+        }
+        #img-lens.is-on {
+            opacity: 1;
+            --lens-r: 85px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            #img-lens { transition: none; }
+        }
+
         .project-card:active {
             scale: .985;
         }
@@ -2102,6 +2131,90 @@
                 });
             };
 
+            // Lens on the photos inside project pages (Aceternity's "lens"), mouse only.
+            // Rather than wrapping every photo, one shared layer shows a 1.5x copy of the hovered photo,
+            // masked to a circle around the pointer and clipped to the photo's visible area.
+            const setupImageLens = () => {
+                const root = document.getElementById('project-page-parts');
+                if (!root) return;
+                const ZOOM = 1.5;
+                const lens = document.createElement('div');
+                lens.id = 'img-lens';
+                lens.setAttribute('aria-hidden', 'true');
+                document.body.appendChild(lens);
+                let shownSrc = '';
+                let pointer = null;      // last mouse position over the project page
+                let ticking = false;
+                const hide = () => { lens.classList.remove('is-on'); pointer = null; };
+
+                // The photo under the pointer; in a crossfading slider, the one currently showing
+                const photoAt = (target) => {
+                    const img = target instanceof Element ? target.closest('img') : null;
+                    if (!img || !root.contains(img)) return null;
+                    if (!img.classList.contains('slider-image')) return img;
+                    const slides = Array.from(img.parentElement.querySelectorAll(':scope > .slider-image'));
+                    return slides.find(i => parseFloat(getComputedStyle(i).opacity) > .5) || img;
+                };
+
+                // Where the picture itself sits inside the <img> box (object-fit contain / cover, object-position)
+                const pictureBox = (img) => {
+                    const r = img.getBoundingClientRect();
+                    const cs = getComputedStyle(img);
+                    let w = r.width, h = r.height;
+                    if (img.naturalWidth && (cs.objectFit === 'contain' || cs.objectFit === 'cover')) {
+                        const fit = cs.objectFit === 'contain' ? Math.min : Math.max;
+                        const k = fit(r.width / img.naturalWidth, r.height / img.naturalHeight);
+                        w = img.naturalWidth * k;
+                        h = img.naturalHeight * k;
+                    }
+                    const [px, py] = cs.objectPosition.split(' ').map(v => v.endsWith('%') ? parseFloat(v) / 100 : .5);
+                    return { r, cs, w, h, ox: (r.width - w) * px, oy: (r.height - h) * py };
+                };
+
+                const update = () => {
+                    if (!pointer) return false;
+                    const img = photoAt(document.elementFromPoint(pointer.x, pointer.y));
+                    if (!img || !img.complete || !img.naturalWidth) { lens.classList.remove('is-on'); return true; }
+                    const e = { clientX: pointer.x, clientY: pointer.y };
+                    const { r, cs, w, h, ox, oy } = pictureBox(img);
+                    // the lens covers the visible part of the picture: all of the box for "cover", the picture for "contain"
+                    const left = r.left + Math.max(ox, 0), top = r.top + Math.max(oy, 0);
+                    const width = Math.min(w, r.width), height = Math.min(h, r.height);
+                    const x = e.clientX - left, y = e.clientY - top;
+                    if (x < 0 || y < 0 || x > width || y > height) { lens.classList.remove('is-on'); return true; }
+                    // the pointer's spot in picture coordinates; scaling by ZOOM about it keeps it under the pointer
+                    const cx = x - Math.min(ox, 0), cy = y - Math.min(oy, 0);
+                    const src = img.currentSrc || img.src;
+                    // a faint white ring marks the lens edge, over the magnified photo
+                    if (src !== shownSrc) {
+                        lens.style.backgroundImage = 'radial-gradient(circle var(--lens-r) at var(--lx) var(--ly), transparent calc(var(--lens-r) - 2px), rgb(255 255 255 / .5) calc(var(--lens-r) - 1px), transparent var(--lens-r)), ' + `url("${src}")`;
+                        shownSrc = src;
+                    }
+                    let radius = cs.borderRadius;
+                    if (ox > 0 || oy > 0) radius = '0px';
+                    else if (radius === '0px' && getComputedStyle(img.parentElement).overflow === 'hidden') radius = getComputedStyle(img.parentElement).borderRadius;
+                    Object.assign(lens.style, {
+                        left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px', borderRadius: radius,
+                        backgroundSize: `100% 100%, ${w * ZOOM}px ${h * ZOOM}px`,
+                        backgroundPosition: `0 0, ${x - cx * ZOOM}px ${y - cy * ZOOM}px`
+                    });
+                    lens.style.setProperty('--lx', x + 'px');
+                    lens.style.setProperty('--ly', y + 'px');
+                    lens.classList.add('is-on');
+                    return true;
+                };
+                // Follow the mouse, and keep refreshing while it rests so a slider's next photo shows in the lens too
+                const loop = () => { ticking = update(); if (ticking) requestAnimationFrame(loop); };
+                root.addEventListener('pointermove', (e) => {
+                    if (e.pointerType !== 'mouse') return;
+                    pointer = { x: e.clientX, y: e.clientY };
+                    if (!ticking) { ticking = true; requestAnimationFrame(loop); }
+                });
+                root.addEventListener('pointerleave', hide);
+                window.addEventListener('scroll', hide, { passive: true });
+                window.addEventListener('hashchange', hide);
+            };
+
             // Looping clips on project pages: they start silent and on repeat, with a play / pause button.
             // Markup: <div class="video-loop"> <video autoplay muted loop playsinline> + <button class="video-toggle">,
             // plus <button class="video-mute"> on clips whose sound can be switched on.
@@ -2280,6 +2393,7 @@
             setupLightbox();
             setupProjectCarousel();
             setupProjectsGrid();
+            setupImageLens();
             setupGlass();
             setupLiquidGlass();
             setupLoopVideos();
