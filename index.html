@@ -241,6 +241,79 @@
                 inset 0 -1px 0 rgb(0 0 0 / .3),
                 0 8px 22px rgb(0 0 0 / .26);
         }
+        /* Projects tab: 3D tilt cards, written from the technique Aceternity UI describes for its "3d-card".
+           The wrapper gives perspective; the card tilts toward the pointer; its photo and text lift forward. */
+        .card3d {
+            perspective: 1000px;
+        }
+        .card3d > .project-card {
+            width: 100%;
+            height: 100%;
+            transform-style: preserve-3d;
+            /* blur would flatten the 3D, and the grid sits on a plain background anyway */
+            -webkit-backdrop-filter: none;
+            backdrop-filter: none;
+            background-color: rgb(var(--panel) / .6);
+            transition: --sheen .25s ease, transform .2s linear, box-shadow .2s linear, color .2s ease;
+        }
+        .card3d > .project-card.is-lifted {
+            box-shadow:
+                inset 0 1px 0 rgb(255 255 255 / .28),
+                inset 0 -1px 0 rgb(0 0 0 / .3),
+                0 22px 44px rgb(0 0 0 / .4);
+        }
+        .card3d [data-depth] {
+            transition: transform .2s linear;
+        }
+        .card3d .is-lifted [data-depth] {
+            transform: translateZ(var(--depth));
+        }
+        /* Focus, from Aceternity's "focus-cards": while one card is hovered, the others blur and shrink a little. */
+        .card3d {
+            transition: filter .3s ease-out, scale .3s ease-out;
+        }
+        #projects-grid.has-focus .card3d:not(.is-focused) {
+            filter: blur(4px);
+            scale: .98;
+        }
+        /* Glare, from Aceternity's "glare-card": a light spot and a faint rainbow foil follow the pointer.
+           It floats just in front of the lifted photo (translateZ 101px), scaled back so it still matches the card's outline.
+           Plain see-through layers only: blend modes would make the browser flatten the 3D card. */
+        .card3d > .project-card {
+            position: relative;
+        }
+        .card-glare {
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity .3s ease, transform .2s linear;
+            background: radial-gradient(farthest-corner circle at var(--m-x, 50%) var(--m-y, 50%),
+                rgb(255 255 255 / .8) 0%, rgb(255 255 255 / .3) 22%, transparent 58%);
+        }
+        .card-glare::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            background-image: repeating-linear-gradient(115deg,
+                hsl(2 90% 70%) 0%, hsl(45 95% 68%) 6%, hsl(110 70% 66%) 12%, hsl(190 85% 68%) 18%, hsl(260 85% 72%) 24%, hsl(330 85% 70%) 30%, hsl(2 90% 70%) 36%);
+            background-size: 260% 260%;
+            background-position: var(--bg-x, 50%) var(--bg-y, 50%);
+            opacity: .2;
+            -webkit-mask-image: radial-gradient(farthest-corner circle at var(--m-x, 50%) var(--m-y, 50%), #000 0%, transparent 70%);
+            mask-image: radial-gradient(farthest-corner circle at var(--m-x, 50%) var(--m-y, 50%), #000 0%, transparent 70%);
+        }
+        .card3d .is-lifted .card-glare {
+            opacity: .6;
+            transform: translateZ(101px) scale(.899);
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .card3d, .card3d > .project-card, .card3d [data-depth] { transition: none; }
+            #projects-grid.has-focus .card3d:not(.is-focused) { scale: 1; }
+        }
+
         .project-card:active {
             scale: .985;
         }
@@ -501,7 +574,7 @@
                                 <span class="block mt-3 px-1 pb-2 leading-relaxed text-ink/85">A robust arcade game demonstrating depth of knowledge in mechatronic system design.</span>
                             </button>
                             <button type="button" data-item="solar-car-title" class="glass glass-btn project-card flex flex-col justify-start p-3 rounded-2xl text-left">
-                                <span class="flex items-center justify-center w-full aspect-[4/3] rounded-xl bg-ink/5 text-sm text-ink/50">Photo coming soon</span>
+                                <span data-photo-holder class="flex items-center justify-center w-full aspect-[4/3] rounded-xl bg-ink/5 text-sm text-ink/50">Photo coming soon</span>
                                 <span class="block mt-4 px-1 text-xl font-bold leading-snug text-main">Solar Car</span>
                                 <span class="block mt-1 px-1 text-sm text-ink/60">Virginia Tech</span>
                                 <span class="block mt-3 px-1 pb-2 leading-relaxed text-ink/85">Design and manufacturing of a solar-powered vehicle for competitive racing.</span>
@@ -1975,7 +2048,58 @@
                 const track = document.getElementById('projects-track');
                 const grid = document.getElementById('projects-grid');
                 if (!track || !grid) return;
-                grid.replaceChildren(...Array.from(track.children, card => card.cloneNode(true)));
+                grid.replaceChildren(...Array.from(track.children, card => {
+                    const copy = card.cloneNode(true);
+                    const wrap = document.createElement('div');
+                    wrap.className = 'card3d';
+                    wrap.appendChild(copy);
+                    // how far each part lifts toward the viewer on hover (Aceternity's demo uses 100 / 50 / 60)
+                    const depths = [['img, [data-photo-holder]', 100], ['.text-xl', 50], ['.text-ink\\/60', 40], ['.leading-relaxed', 60]];
+                    depths.forEach(([sel, z]) => {
+                        const part = copy.querySelector(':scope > ' + sel);
+                        if (part) { part.dataset.depth = ''; part.style.setProperty('--depth', z + 'px'); }
+                    });
+                    const glare = document.createElement('span');
+                    glare.className = 'card-glare';
+                    glare.setAttribute('aria-hidden', 'true');
+                    copy.appendChild(glare);
+                    return wrap;
+                }));
+                setupTiltCards(grid);
+            };
+
+            // Projects tab cards, mouse only (touch screens get the plain card):
+            //  - focus: the hovered card stays sharp while the rest blur (Aceternity's focus-cards)
+            //  - tilt: the card leans toward the mouse by (offset from its center) / 25 degrees (Aceternity's 3d-card)
+            //  - glare: a light spot follows the mouse (Aceternity's glare-card)
+            // Visitors who ask for reduced motion keep the focus blur but not the tilt or glare.
+            const setupTiltCards = (root) => {
+                const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                root.querySelectorAll('.card3d').forEach(wrap => {
+                    const card = wrap.firstElementChild;
+                    wrap.addEventListener('pointerenter', (e) => {
+                        if (e.pointerType !== 'mouse') return;
+                        root.classList.add('has-focus');
+                        wrap.classList.add('is-focused');
+                        if (!still) card.classList.add('is-lifted');
+                    });
+                    wrap.addEventListener('pointermove', (e) => {
+                        if (e.pointerType !== 'mouse' || still) return;
+                        const r = wrap.getBoundingClientRect();
+                        const px = (e.clientX - r.left) / r.width, py = (e.clientY - r.top) / r.height;
+                        card.style.transform = `rotateY(${(px - .5) * r.width / 25}deg) rotateX(${-(py - .5) * r.height / 25}deg)`;
+                        card.style.setProperty('--m-x', px * 100 + '%');
+                        card.style.setProperty('--m-y', py * 100 + '%');
+                        card.style.setProperty('--bg-x', 50 + (px - .5) * 100 / 4 + '%');
+                        card.style.setProperty('--bg-y', 50 + (py - .5) * 100 / 3 + '%');
+                    });
+                    wrap.addEventListener('pointerleave', () => {
+                        root.classList.remove('has-focus');
+                        wrap.classList.remove('is-focused');
+                        card.classList.remove('is-lifted');
+                        card.style.transform = 'rotateY(0deg) rotateX(0deg)';
+                    });
+                });
             };
 
             // Looping clips on project pages: they start silent and on repeat, with a play / pause button.
